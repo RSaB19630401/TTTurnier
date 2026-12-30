@@ -983,6 +983,9 @@ function SetEntry({sets,maxSets,onSave,walkover,scoreMode,setsToWin,compact}){
     const nxt=inputs.current[idx+1]; if(nxt && !nxt.disabled) nxt.focus(); else save();
   };
   const dIdx = setsOnly ? -1 : decidedIdx(rows);
+  // „kampflos“ nur anbieten, solange noch kein Satzergebnis eingetragen ist
+  // (gibt jemand während des Spiels auf, wird der Rest als 11:0 von Hand eingetragen)
+  const hasScores = rows.some(r=>r[0]!==""||r[1]!=="");
   const cell=(i,side,idx)=> <input className="score" inputMode="numeric" pattern="[0-9]*"
       disabled={dIdx>=0 && i>dIdx} title={dIdx>=0 && i>dIdx ? "Spiel ist bereits entschieden" : undefined}
       ref={el=>inputs.current[idx]=el} value={rows[i][side]}
@@ -1000,8 +1003,8 @@ function SetEntry({sets,maxSets,onSave,walkover,scoreMode,setsToWin,compact}){
     return <div className={rowCls}>
       <div className="setbox"><span className="setnum">SÄTZE</span>
         <span className="pair">{cell(0,0,0)}<span className="sep">:</span>{cell(0,1,1)}</span></div>
-      <button className="btn ghost" onClick={()=>setWo("home")}>w.o.◀</button>
-      <button className="btn ghost" onClick={()=>setWo("away")}>▶w.o.</button>
+      {!hasScores && <button className="btn ghost" onClick={()=>setWo("home")}>w.o.◀</button>}
+      {!hasScores && <button className="btn ghost" onClick={()=>setWo("away")}>▶w.o.</button>}
       <button className="btn blue" onClick={save}>OK</button>
     </div>;
   }
@@ -1010,8 +1013,8 @@ function SetEntry({sets,maxSets,onSave,walkover,scoreMode,setsToWin,compact}){
       <span className="setnum">SATZ {i+1}</span>
       <span className="pair">{cell(i,0,i*2)}<span className="sep">:</span>{cell(i,1,i*2+1)}</span>
     </div>)}
-    <button className="btn ghost" onClick={()=>setWo("home")} title="kampflos für Heim">w.o.◀</button>
-    <button className="btn ghost" onClick={()=>setWo("away")} title="kampflos für Gast">▶w.o.</button>
+    {!hasScores && <button className="btn ghost" onClick={()=>setWo("home")} title="kampflos für Heim">w.o.◀</button>}
+    {!hasScores && <button className="btn ghost" onClick={()=>setWo("away")} title="kampflos für Gast">▶w.o.</button>}
     <button className="btn blue" onClick={save}>OK</button>
   </div>;
 }
