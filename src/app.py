@@ -66,7 +66,7 @@ def _token_valid(secret: str, token: str) -> bool:
         return False
 
 
-OPEN_PATHS = ("/api/login", "/api/session")
+OPEN_PATHS = ("/api/login", "/api/session", "/api/live")   # /api/live prüft seinen eigenen Schlüssel
 
 
 @app.middleware("http")
@@ -1349,6 +1349,45 @@ async def archive(cid: int, db=Depends(get_db)):
             table.append({"Bereich": "Endstand", "Platz": r["rank"], "Name": r["name"],
                           "Punkte": r["points"], "Sätze": f'Diff {r["diff"]}', "Bälle": ""})
     return {"info": info, "games": games, "table": table}
+
+
+# ---- Leseansicht (Link/QR mit Schlüssel) -------------------------------------
+# Rein lesend: offene Spiele und aktuelle Tabellen der laufenden Wettbewerbe. Der Zugang läuft über
+# das Cloudflare-Secret APP_VIEW_KEY (ohne Secret ist die Leseansicht aus). Es gibt hier keine
+# Schreibzugriffe und keinen Zugang zu den übrigen /api/-Endpunkten.
+LIVE_TTL = 15            # Sekunden: Antwort kurz zwischenspeichern, damit viele Zuschauer die DB nicht belasten
+LIVE_MAX_COMPS = 8
+_LIVE_CACHE: dict = {"t": 0.0, "data": None}
+
+
+@app.get("/api/live")
+async def live_view(request: Request, key: str = "", db=Depends(get_db)):
+    env = request.scope.get("env")
+    if env is not None:            # in lokalen Tests gibt es keine Worker-Umgebung
+        view_key = _env_val(env, "APP_VIEW_KEY")
+        if not view_key:
+            raise HTTPException(403, "Die Leseansicht ist nicht aktiviert.")
+        if not hmac.compare_digest(key.encode(), view_key.encode()):
+            raise HTTPException(403, "Ungültiger Schlüssel.")
+        if _LIVE_CACHE["data"] is not None and time.time() - _LIVE_CACHE["t"] < LIVE_TTL:
+            return _LIVE_CACHE["data"]
+    rows = await db.query("SELECT id FROM competitions WHERE status != 'setup' ORDER BY id DESC LIMIT ?",
+                          (LIVE_MAX_COMPS,))
+    comps = []
+    for r in rows:
+        a = await archive(r["id"], db)
+        open_games = [{"phase": g["Phase"], "runde": g["Runde"], "heim": g["Heim"], "gast": g["Gast"],
+                       "zwischenstand": g["Ergebnis"]}
+                      for g in a["games"]
+                      if g["Heim"] and g["Gast"] and not str(g["Gast"]).startswith("—") and not g["Sieger"]]
+        comps.append({"id": r["id"], "name": a["info"]["name"], "modus": a["info"]["modus"], "art": a["info"]["art"],
+                      "offene_spiele": open_games,
+                      "tabelle": [{"bereich": t["Bereich"], "platz": t["Platz"], "name": t["Name"],
+                                   "punkte": t["Punkte"], "saetze": t["Sätze"]} for t in a["table"]]})
+    data = {"erzeugt": int(time.time()), "wettbewerbe": comps}
+    if env is not None:
+        _LIVE_CACHE["t"], _LIVE_CACHE["data"] = time.time(), data
+    return data
 
 
 class ClubRow(BaseModel):

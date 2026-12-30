@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>TT-Turnier – Aktuelle Spiele</title>
+<style>
+  :root { --bg:#f4f6f8; --card:#fff; --ink:#1b2733; --muted:#6a7885; --line:#dfe5ea; --accent:#0b5fa5; --err:#b00020; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--ink); }
+  header { background:var(--accent); color:#fff; padding:14px 16px; position:sticky; top:0; z-index:2; }
+  header h1 { margin:0; font-size:19px; }
+  header .stand { font-size:12px; opacity:.85; margin-top:2px; }
+  main { max-width:760px; margin:0 auto; padding:12px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; margin:0 0 14px; overflow:hidden; }
+  .card > h2 { margin:0; padding:12px 14px; font-size:17px; border-bottom:1px solid var(--line); }
+  .card > h2 small { display:block; color:var(--muted); font-weight:400; font-size:13px; margin-top:2px; }
+  .phase { padding:8px 14px 2px; font-size:12px; font-weight:600; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
+  .game { padding:8px 14px; border-top:1px solid var(--line); display:flex; gap:8px; align-items:baseline; flex-wrap:wrap; }
+  .game b { font-weight:650; }
+  .game .vs { color:var(--muted); }
+  .game .zw { margin-left:auto; color:var(--accent); font-size:13px; white-space:nowrap; }
+  .none { padding:12px 14px; color:var(--muted); }
+  details { border-top:1px solid var(--line); }
+  summary { padding:11px 14px; cursor:pointer; font-weight:600; color:var(--accent); }
+  table { width:100%; border-collapse:collapse; font-size:15px; }
+  th, td { padding:6px 10px; text-align:left; border-top:1px solid var(--line); }
+  th { font-size:12px; color:var(--muted); font-weight:600; }
+  td.n, th.n { text-align:right; white-space:nowrap; }
+  .bereich { padding:8px 14px 2px; font-size:12px; font-weight:600; color:var(--muted); }
+  #fehler { color:var(--err); padding:16px; display:none; }
+  footer { text-align:center; color:var(--muted); font-size:12px; padding:8px 0 24px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>TT-Turnier – Aktuelle Spiele</h1>
+  <div class="stand" id="stand">Lade …</div>
+</header>
+<main>
+  <div id="fehler"></div>
+  <div id="inhalt"></div>
+  <footer>Ansicht nur zum Lesen · aktualisiert sich automatisch</footer>
+</main>
+<script>
+(function () {
+  "use strict";
+  var KEY = new URLSearchParams(location.search).get("key") || "";
+  var INTERVAL = 30000;
+  var inhalt = document.getElementById("inhalt");
+  var fehler = document.getElementById("fehler");
+  var stand = document.getElementById("stand");
+
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined && text !== null) e.textContent = text;   // nie innerHTML: Namen kommen aus der Datenbank
+    return e;
+  }
+
+  function spiele(w) {
+    var box = el("div");
+    if (!w.offene_spiele.length) {
+      box.appendChild(el("div", "none", "Zurzeit keine offenen Spiele."));
+      return box;
+    }
+    var letzte = null;
+    w.offene_spiele.forEach(function (g) {
+      var label = g.phase + (g.runde !== "" && g.runde !== null && String(g.phase).indexOf(String(g.runde)) < 0 ? " · Runde " + g.runde : "");
+      if (label !== letzte) { box.appendChild(el("div", "phase", label)); letzte = label; }
+      var row = el("div", "game");
+      row.appendChild(el("b", "", g.heim));
+      row.appendChild(el("span", "vs", "gegen"));
+      row.appendChild(el("b", "", g.gast));
+      if (g.zwischenstand) row.appendChild(el("span", "zw", g.zwischenstand));
+      box.appendChild(row);
+    });
+    return box;
+  }
+
+  function tabelle(w) {
+    if (!w.tabelle.length) return null;
+    var d = el("details");
+    d.appendChild(el("summary", "", "Aktuelle Tabelle"));
+    var gruppen = {}, reihenfolge = [];
+    w.tabelle.forEach(function (t) {
+      if (!gruppen[t.bereich]) { gruppen[t.bereich] = []; reihenfolge.push(t.bereich); }
+      gruppen[t.bereich].push(t);
+    });
+    reihenfolge.forEach(function (b) {
+      d.appendChild(el("div", "bereich", b));
+      var tb = el("table");
+      var kopf = el("tr");
+      [["Pl.", "n"], ["Name", ""], ["Pkt.", "n"], ["Sätze", "n"]].forEach(function (h) { kopf.appendChild(el("th", h[1], h[0])); });
+      tb.appendChild(kopf);
+      gruppen[b].forEach(function (t) {
+        var tr = el("tr");
+        tr.appendChild(el("td", "n", t.platz));
+        tr.appendChild(el("td", "", t.name));
+        tr.appendChild(el("td", "n", t.punkte));
+        tr.appendChild(el("td", "n", t.saetze));
+        tb.appendChild(tr);
+      });
+      d.appendChild(tb);
+    });
+    return d;
+  }
+
+  function zeige(daten) {
+    var offen = {};      // aufgeklappte Tabellen beim Neuladen beibehalten
+    inhalt.querySelectorAll("details").forEach(function (d, i) { offen[i] = d.open; });
+    inhalt.textContent = "";
+    if (!daten.wettbewerbe.length) {
+      inhalt.appendChild(el("div", "none", "Zurzeit läuft kein Wettbewerb."));
+    }
+    var idx = 0;
+    daten.wettbewerbe.forEach(function (w) {
+      var card = el("section", "card");
+      var h = el("h2", "", w.name);
+      h.appendChild(el("small", "", w.modus + " · " + w.art));
+      card.appendChild(h);
+      card.appendChild(spiele(w));
+      var t = tabelle(w);
+      if (t) { if (offen[idx]) t.open = true; card.appendChild(t); idx++; }
+      inhalt.appendChild(card);
+    });
+    var z = new Date(daten.erzeugt * 1000);
+    stand.textContent = "Stand: " + z.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) + " Uhr";
+  }
+
+  function fehlermeldung(text) {
+    fehler.textContent = text;
+    fehler.style.display = "block";
+  }
+
+  function laden() {
+    fetch("/api/live?key=" + encodeURIComponent(KEY), { cache: "no-store" })
+      .then(function (r) {
+        return r.json().then(function (j) { return { ok: r.ok, status: r.status, j: j }; });
+      })
+      .then(function (res) {
+        if (!res.ok) {
+          fehlermeldung(res.status === 403 || res.status === 401
+            ? "Kein Zugriff: Der Link ist unvollständig oder nicht mehr gültig."
+            : (res.j && res.j.detail) || "Fehler beim Laden.");
+          if (res.status === 403 || res.status === 401) { clearInterval(timer); stand.textContent = ""; }
+          return;
+        }
+        fehler.style.display = "none";
+        zeige(res.j);
+      })
+      .catch(function () { fehlermeldung("Keine Verbindung – es wird weiter versucht."); });
+  }
+
+  var timer = setInterval(laden, INTERVAL);
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) laden(); });
+  laden();
+})();
+</script>
+</body>
+</html>

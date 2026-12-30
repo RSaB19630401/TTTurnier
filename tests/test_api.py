@@ -183,6 +183,48 @@ def test_super_melee_without_blocks_unchanged():
     assert c.post(f"/api/competitions/{cid}/melee/draw").status_code == 200
 
 
+def test_live_view_open_games_and_key():
+    """Leseansicht: offene Spiele + Tabelle, Zugriff nur mit Schlüssel (APP_VIEW_KEY)."""
+    import asyncio
+    from starlette.requests import Request
+    from fastapi import HTTPException
+    c, db = make_client()
+    _, pids = seed_clubs_players(c, 2, 4)
+    comp = c.post("/api/competitions", json={"name": "Live", "mode": "round_system"}).json()
+    cid = comp["id"]
+    c.put(f"/api/competitions/{cid}/entries", json={"player_ids": pids, "seeded_ids": []})
+    # vor der Auslosung (status setup) taucht der Wettbewerb nicht auf
+    assert c.get("/api/live").json()["wettbewerbe"] == []
+    c.post(f"/api/competitions/{cid}/draw?seed=2")
+    live = c.get("/api/live").json()
+    assert len(live["wettbewerbe"]) == 1
+    w = live["wettbewerbe"][0]
+    assert w["name"] == "Live" and len(w["offene_spiele"]) == 6      # 4 Spieler -> 6 Spiele, alle offen
+    first = c.get(f"/api/competitions/{cid}/matches").json()[0]
+    c.post(f"/api/matches/{first['id']}/result", json={"sets": [[11, 5], [11, 7], [11, 9]]})
+    w = c.get("/api/live").json()["wettbewerbe"][0]
+    assert len(w["offene_spiele"]) == 5 and len(w["tabelle"]) == 4    # gespieltes Spiel ist raus
+    assert all(set(g) == {"phase", "runde", "heim", "gast", "zwischenstand"} for g in w["offene_spiele"])
+
+    # Schlüsselprüfung direkt gegen den Endpunkt (wie im Worker, mit Umgebung)
+    class Env:                     # ohne APP_VIEW_KEY: Leseansicht aus
+        pass
+    class EnvKey:
+        APP_VIEW_KEY = "geheim123"
+    def call(env, key):
+        scope = {"type": "http", "method": "GET", "path": "/api/live", "headers": [], "query_string": b"", "env": env}
+        appmod._LIVE_CACHE.update(t=0.0, data=None)
+        return asyncio.run(appmod.live_view(Request(scope), key, db))
+    for env, key in ((Env, "x"), (EnvKey, ""), (EnvKey, "falsch"), (EnvKey, "geheim12"), (EnvKey, "geheim1234")):
+        try:
+            call(env, key); assert False, "hätte abgelehnt werden müssen"
+        except HTTPException as e:
+            assert e.status_code == 403
+    ok = call(EnvKey, "geheim123")
+    assert len(ok["wettbewerbe"][0]["offene_spiele"]) == 5
+    print("live: Schlüssel geprüft, 5 offene Spiele, Tabelle vorhanden")
+
+
 if __name__ == "__main__":
     test_group_ko_full()
     test_ko_only_with_bye()
@@ -190,4 +232,5 @@ if __name__ == "__main__":
     test_super_melee_blocks()
     test_super_melee_blocks_too_many_rounds()
     test_super_melee_without_blocks_unchanged()
+    test_live_view_open_games_and_key()
     print("\nAlle Durchläufe OK.")
