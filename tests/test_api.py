@@ -163,7 +163,7 @@ def test_super_melee_blocks_too_many_rounds():
     assert not chk["ok"] and chk["bound"] == 6 and chk["found"] <= 6, chk
     c.put(f"/api/competitions/{cid}/entries", json={"player_ids": pids, "seeded_ids": [], "blocks": blocks})
     d = c.post(f"/api/competitions/{cid}/melee/draw")
-    assert d.status_code == 400 and "Sperr" in d.json()["detail"], d.text
+    assert d.status_code == 400 and "Setzung" in d.json()["detail"], d.text
     assert c.get(f"/api/competitions/{cid}/melee").json()["rounds"] == []
     # Gruppe zu groß (5 von 8) -> keine Runde möglich
     big = {str(p): 1 for p in pids[:5]}

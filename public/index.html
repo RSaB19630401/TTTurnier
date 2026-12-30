@@ -543,21 +543,19 @@ function SwissPlay({c,flash}){
 // ----------------------------------------------------------- Super-Mêlée: Setup
 function MeleeSetup({c,players,onDone,flash}){
   const [sel,setSel]=useState({});
-  const [blk,setBlk]=useState({});          // Spieler-ID -> Sperrgruppe 1..6 (fehlt = keine)
+  const [setz,setSetz]=useState({});        // Spieler-ID -> gesetzt (true)
   const [chk,setChk]=useState(null);        // Ergebnis der Machbarkeitsprüfung
   const flt=usePlayerFilter(); const shown=players.filter(flt.match);
   const chosen=players.filter(p=>sel[p.id]);
   const n=chosen.length;
   const evenOk=n>=4 && n%2===0;
-  const LETTERS=["A","B","C","D","E","F"];
-  // nur Sperren gemeldeter Spieler; Gruppen mit weniger als 2 Spielern haben keine Wirkung
-  const blocks={}; chosen.forEach(p=>{ if(blk[p.id]) blocks[p.id]=blk[p.id]; });
-  const sizes={}; Object.values(blocks).forEach(g=>{ sizes[g]=(sizes[g]||0)+1; });
-  const activeGroups=Object.keys(sizes).filter(g=>sizes[g]>=2);
-  const hasBlocks=activeGroups.length>0;
-  const tooBig=activeGroups.some(g=>sizes[g]*2>n);
+  // Gesetzte (nur unter den Teilnehmern) werden untereinander nie Partner
+  const gesetzt=chosen.filter(p=>setz[p.id]);
+  const blocks={}; gesetzt.forEach(p=>{ blocks[p.id]=1; });
+  const hasBlocks=gesetzt.length>=2;
+  const tooBig=gesetzt.length*2>n && gesetzt.length>=2;
   const roundsOk = hasBlocks ? (chk ? chk.ok : false) : c.round_count<=n-1;
-  const blocksKey=JSON.stringify([chosen.map(p=>p.id),blocks]);
+  const blocksKey=JSON.stringify([chosen.map(p=>p.id),hasBlocks?blocks:{}]);
   useEffect(()=>{
     setChk(null);
     if(!evenOk||!hasBlocks) return;
@@ -569,36 +567,33 @@ function MeleeSetup({c,players,onDone,flash}){
   },[blocksKey]);
   const toggle=(id)=>{
     setSel(s=>({...s,[id]:!s[id]}));
-    setBlk(b=>{ const x={...b}; delete x[id]; return x; });   // beim Abwählen die Sperre entfernen
+    setSetz(g=>{ const x={...g}; delete x[id]; return x; });   // beim Abwählen die Setzung entfernen
   };
   const start=async()=>{
     try{
-      await api(`/competitions/${c.id}/entries`,"PUT",{player_ids:chosen.map(p=>p.id),seeded_ids:[],blocks});
+      await api(`/competitions/${c.id}/entries`,"PUT",{player_ids:chosen.map(p=>p.id),seeded_ids:[],blocks:hasBlocks?blocks:{}});
       await api(`/competitions/${c.id}/melee/draw`,"POST"); flash("Runde 1 ausgelost."); onDone();
     }catch(e){flash(e.message)}
   };
   return <div className="card"><h3>Teilnehmer wählen (Super-Mêlée)</h3><div className="body">
-    <div className="muted" style={{marginBottom:8,fontSize:13}}>Gerade Teilnehmerzahl (mind. 4). Es sind {c.round_count} Runden eingestellt – ohne Sperren sind höchstens (Teilnehmer − 1) Runden möglich.<br/>
-      <b>Sperre:</b> Spieler mit derselben Gruppe (A, B, …) werden nie Partner, dürfen aber gegeneinander spielen. Eine Gruppe braucht mindestens 2 Spieler.</div>
+    <div className="muted" style={{marginBottom:8,fontSize:13}}>Gerade Teilnehmerzahl (mind. 4). Es sind {c.round_count} Runden eingestellt – ohne Setzung sind höchstens (Teilnehmer − 1) Runden möglich.<br/>
+      <b>Gesetzt:</b> Gesetzte Spieler werden nie Partner eines anderen gesetzten Spielers (als Gegner dürfen sie sich treffen). Dafür mindestens 2 Spieler setzen.</div>
     {flt.bar}
-    <table><thead><tr><th>Mit</th><th>Name</th><th>Verein</th><th>Sperre</th></tr></thead><tbody>
+    <table><thead><tr><th>Mit</th><th>Name</th><th>Verein</th><th>Gesetzt</th></tr></thead><tbody>
       {shown.map(p=><tr key={p.id}>
         <td><input type="checkbox" checked={!!sel[p.id]} onChange={()=>toggle(p.id)}/></td>
         <td><b>{p.name}</b></td><td className="muted">{p.club||"—"}</td>
-        <td>{sel[p.id] ? <select value={blk[p.id]||0} onChange={e=>{ const v=+e.target.value; setBlk(b=>{ const x={...b}; if(v) x[p.id]=v; else delete x[p.id]; return x; }); }}>
-              <option value={0}>–</option>
-              {LETTERS.map((L,i)=><option key={L} value={i+1}>Gruppe {L}</option>)}
-            </select> : <span className="muted">–</span>}</td></tr>)}
+        <td>{sel[p.id] ? <input type="checkbox" checked={!!setz[p.id]} onChange={()=>setSetz(g=>({...g,[p.id]:!g[p.id]}))}/> : <span className="muted">–</span>}</td></tr>)}
     </tbody></table>
     <div className="muted" style={{fontSize:12,marginTop:6}}>
       {n} Teilnehmer{n>0 && !evenOk?" – Zahl muss gerade und mindestens 4 sein":""}
       {evenOk && !hasBlocks && !roundsOk?` – ${c.round_count} Runden sind zu viele (max. ${n-1})`:""}
     </div>
-    {Object.keys(sizes).map(g=><div key={g} className="muted" style={{fontSize:12,marginTop:2}}>
-      Gruppe {LETTERS[g-1]}: {sizes[g]} Spieler{sizes[g]<2?" – ohne Wirkung (mindestens 2 nötig)":""}</div>)}
-    {tooBig && <div style={{fontSize:13,marginTop:6,color:"#b00020"}}>Eine Sperrgruppe ist zu groß: höchstens halb so viele Spieler wie Teilnehmer.</div>}
+    {gesetzt.length>0 && <div className="muted" style={{fontSize:12,marginTop:2}}>
+      {gesetzt.length} gesetzt{gesetzt.length<2?" – ohne Wirkung (mindestens 2 nötig)":""}</div>}
+    {tooBig && <div style={{fontSize:13,marginTop:6,color:"#b00020"}}>Zu viele gesetzte Spieler: höchstens halb so viele wie Teilnehmer.</div>}
     {evenOk && hasBlocks && !tooBig && <div style={{fontSize:13,marginTop:6,color:chk?(chk.ok?"inherit":"#b00020"):"inherit"}}>
-      {chk ? chk.msg : "Prüfe, wie viele Runden mit den Sperren möglich sind …"}</div>}
+      {chk ? chk.msg : "Prüfe, wie viele Runden mit der Setzung möglich sind …"}</div>}
     <div style={{marginTop:14}}><button className="btn" onClick={start} disabled={!evenOk||!roundsOk||tooBig}>Runde 1 auslosen</button></div>
   </div></div>;
 }

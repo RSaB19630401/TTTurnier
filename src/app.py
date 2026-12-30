@@ -968,12 +968,12 @@ async def melee_check(cid: int, body: MeleeCheckIn, db=Depends(get_db)):
     found = len(_melee_plan(n, wanted, groups, cid))
     ok = found >= wanted
     if ok:
-        msg = f"{wanted} Runden sind mit den Sperren machbar."
+        msg = f"{wanted} Runden sind mit der Setzung machbar."
     elif bound == 0 and groups:
-        msg = "Eine Sperrgruppe ist zu groß: Sie darf höchstens halb so viele Spieler haben wie Teilnehmer da sind."
+        msg = "Zu viele gesetzte Spieler: höchstens halb so viele wie Teilnehmer."
     else:
-        msg = (f"Mit diesen Sperren wurden nur {found} von {wanted} Runden gefunden "
-               f"(theoretisch höchstens {bound}). Bitte weniger Runden wählen oder Sperren lockern.")
+        msg = (f"Mit dieser Setzung wurden nur {found} von {wanted} Runden gefunden "
+               f"(theoretisch höchstens {bound}). Bitte weniger Runden wählen oder weniger Spieler setzen.")
     return {"n": n, "wanted": wanted, "bound": bound, "found": found, "ok": ok, "msg": msg}
 
 
@@ -1018,9 +1018,9 @@ async def melee_draw(cid: int, seed: int | None = None, db=Depends(get_db)):
     plan = _melee_plan(n, c["round_count"], groups, cid)
     if len(plan) < c["round_count"]:
         raise HTTPException(400,
-            f"Mit den Sperrgruppen wurden nur {len(plan)} von {c['round_count']} Runden gefunden "
+            f"Mit der Setzung wurden nur {len(plan)} von {c['round_count']} Runden gefunden "
             f"(theoretisch höchstens {SM.rounds_upper_bound(n, groups)}). "
-            f"Bitte weniger Runden wählen oder Sperren lockern.")
+            f"Bitte weniger Runden wählen oder weniger Spieler setzen.")
     pair_idx = plan[nxt - 1]
     games, bye = SM.draw_round(pair_idx, player_ids, random.Random((seed or 0) * 100 + nxt))
     for team_a, team_b in games:
