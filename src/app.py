@@ -393,6 +393,7 @@ class ParticipantsIn(BaseModel):
     player_ids: list[int]
     seeded_ids: list[int] = []
     handicaps: dict[str, int] = {}       # player_id -> Vorgabe 0..11
+    blocks: dict[str, int] = {}          # Super-Mêlée: player_id -> Sperrgruppe 1..9 (keine zwei der Gruppe werden Partner)
 
 
 @app.put("/api/competitions/{cid}/entries")
@@ -403,15 +404,43 @@ async def set_participants(cid: int, body: ParticipantsIn, db=Depends(get_db)):
     await db.execute("DELETE FROM entry_members WHERE entry_id IN (SELECT id FROM entries WHERE competition_id=?)", (cid,))
     await db.execute("DELETE FROM entries WHERE competition_id=?", (cid,))
     seedset = set(body.seeded_ids)
+    blocks = _clean_blocks(body.blocks, body.player_ids)
+    if blocks and mode_kind(c["mode"]) != "super_melee":
+        raise HTTPException(400, "Sperrgruppen gibt es nur bei Super-Mêlée.")
     for pid in body.player_ids:
         p = await db.query_one("SELECT id FROM players WHERE id=?", (pid,))
         if not p:
             continue
         hc = _hc(body.handicaps.get(str(pid), 0))
-        eid = await db.execute("INSERT INTO entries (competition_id,seeded,handicap) VALUES (?,?,?)",
-                               (cid, 1 if pid in seedset else 0, hc))
+        if pid in blocks:
+            try:
+                eid = await db.execute(
+                    "INSERT INTO entries (competition_id,seeded,handicap,melee_block) VALUES (?,?,?,?)",
+                    (cid, 1 if pid in seedset else 0, hc, blocks[pid]))
+            except Exception as ex:
+                if "melee_block" in str(ex):
+                    raise HTTPException(500, "Datenbank-Migration 0007 (Spalte entries.melee_block) fehlt noch. "
+                                             "Bitte zuerst in der D1-Console einspielen.")
+                raise
+        else:
+            eid = await db.execute("INSERT INTO entries (competition_id,seeded,handicap) VALUES (?,?,?)",
+                                   (cid, 1 if pid in seedset else 0, hc))
         await db.execute("INSERT INTO entry_members (entry_id,player_id,order_index) VALUES (?,?,0)", (eid, pid))
     return comp_dto(c, entries=await load_entries(db, cid))
+
+
+def _clean_blocks(raw: dict, player_ids: list[int]) -> dict[int, int]:
+    """Sperrgruppen bereinigen: nur gemeldete Spieler, Gruppennummer 1..9, Gruppen mit mindestens 2 Spielern."""
+    chosen = set(player_ids)
+    by_group: dict[int, list[int]] = {}
+    for k, g in (raw or {}).items():
+        try:
+            pid, g = int(k), int(g)
+        except (TypeError, ValueError):
+            continue
+        if pid in chosen and 1 <= g <= 9:
+            by_group.setdefault(g, []).append(pid)
+    return {pid: g for g, pids in by_group.items() if len(pids) >= 2 for pid in pids}
 
 
 # ---- Doppel: Paarbildung ------------------------------------------------------
@@ -882,6 +911,72 @@ async def _team_entry(db, cid, players, rnd):
     return eid
 
 
+async def _melee_block_groups(db, cid, parts):
+    """Sperrgruppen als Listen von Slot-Indizes (so wie der Rundenplan sie braucht)."""
+    try:
+        rows = await db.query(
+            "SELECT id, melee_block FROM entries WHERE competition_id=? AND melee_block IS NOT NULL", (cid,))
+    except Exception as ex:
+        if "melee_block" in str(ex):
+            return []          # Spalte fehlt -> es kann noch keine Sperre gespeichert sein
+        raise
+    grp = {r["id"]: r["melee_block"] for r in rows}
+    by: dict[int, list[int]] = {}
+    for p in parts:
+        if p["eid"] in grp:
+            by.setdefault(grp[p["eid"]], []).append(p["bracket_slot"])
+    return [g for g in by.values() if len(g) >= 2]
+
+
+def _melee_plan(n, rounds, groups, cid):
+    """Rundenplan mit Sperren. Bei gleicher Eingabe immer derselbe Plan (stabil über alle Runden);
+    reicht der erste Versuch nicht, werden bis zu 5 feste Startwerte probiert."""
+    best = []
+    for k in range(5):
+        plan = SM.plan_rounds(n, rounds, groups, seed=cid * 1009 + n + k * 7919)
+        if len(plan) > len(best):
+            best = plan
+        if len(best) >= rounds:
+            break
+    return best
+
+
+class MeleeCheckIn(BaseModel):
+    player_ids: list[int]
+    blocks: dict[str, int] = {}
+
+
+@app.post("/api/competitions/{cid}/melee/check")
+async def melee_check(cid: int, body: MeleeCheckIn, db=Depends(get_db)):
+    """Prüft vor der Auslosung, wie viele Runden mit den Sperrgruppen machbar sind (schreibt nichts)."""
+    c = await get_comp(db, cid)
+    if mode_kind(c["mode"]) != "super_melee":
+        raise HTTPException(400, "Nur für Super-Mêlée verfügbar.")
+    ids = list(dict.fromkeys(body.player_ids))
+    n = len(ids)
+    wanted = c["round_count"]
+    if n < 4 or n % 2:
+        return {"n": n, "wanted": wanted, "bound": 0, "found": 0, "ok": False,
+                "msg": "Teilnehmerzahl muss gerade und mindestens 4 sein."}
+    blocks = _clean_blocks(body.blocks, ids)
+    idx = {pid: i for i, pid in enumerate(ids)}
+    by: dict[int, list[int]] = {}
+    for pid, g in blocks.items():
+        by.setdefault(g, []).append(idx[pid])
+    groups = list(by.values())
+    bound = SM.rounds_upper_bound(n, groups)
+    found = len(_melee_plan(n, wanted, groups, cid))
+    ok = found >= wanted
+    if ok:
+        msg = f"{wanted} Runden sind mit den Sperren machbar."
+    elif bound == 0 and groups:
+        msg = "Eine Sperrgruppe ist zu groß: Sie darf höchstens halb so viele Spieler haben wie Teilnehmer da sind."
+    else:
+        msg = (f"Mit diesen Sperren wurden nur {found} von {wanted} Runden gefunden "
+               f"(theoretisch höchstens {bound}). Bitte weniger Runden wählen oder Sperren lockern.")
+    return {"n": n, "wanted": wanted, "bound": bound, "found": found, "ok": ok, "msg": msg}
+
+
 @app.post("/api/competitions/{cid}/melee/draw")
 async def melee_draw(cid: int, seed: int | None = None, db=Depends(get_db)):
     c = await get_comp(db, cid)
@@ -919,7 +1014,14 @@ async def melee_draw(cid: int, seed: int | None = None, db=Depends(get_db)):
 
     slot_to_player = {p["bracket_slot"]: p["pid"] for p in parts}
     player_ids = [slot_to_player[i] for i in range(n)]
-    pair_idx = SM.partner_rounds(n)[nxt - 1]
+    groups = await _melee_block_groups(db, cid, parts)
+    plan = _melee_plan(n, c["round_count"], groups, cid)
+    if len(plan) < c["round_count"]:
+        raise HTTPException(400,
+            f"Mit den Sperrgruppen wurden nur {len(plan)} von {c['round_count']} Runden gefunden "
+            f"(theoretisch höchstens {SM.rounds_upper_bound(n, groups)}). "
+            f"Bitte weniger Runden wählen oder Sperren lockern.")
+    pair_idx = plan[nxt - 1]
     games, bye = SM.draw_round(pair_idx, player_ids, random.Random((seed or 0) * 100 + nxt))
     for team_a, team_b in games:
         ea = await _team_entry(db, cid, team_a, nxt)

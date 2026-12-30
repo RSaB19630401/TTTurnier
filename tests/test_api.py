@@ -5,7 +5,7 @@ geht es um die SQL-Persistenz und die Endpunkt-Verkettung. Der Cloudflare-Worker
 selbst (ASGI-Bridge + D1-Binding) ist nur eine dünne, dokumentierte Schicht
 darüber und in dieser Umgebung nicht ausführbar.
 """
-import os, sys, pathlib
+import os, sys, pathlib, sqlite3
 
 HERE = pathlib.Path(__file__).resolve().parent
 SRC = HERE.parent / "src"
@@ -15,12 +15,28 @@ from fastapi.testclient import TestClient
 from db import SqliteDB
 import app as appmod
 
-SCHEMA = (HERE.parent / "migrations" / "0001_init.sql").read_text()
+MIGRATIONS = HERE.parent / "migrations"
+
+
+def apply_migrations(db):
+    """Alle Migrationen in Reihenfolge einspielen (wie run_local.py); vorhandene Spalten werden übersprungen."""
+    for f in sorted(MIGRATIONS.glob("*.sql")):
+        raw = f.read_text(encoding="utf-8")
+        sql = "\n".join(l for l in raw.splitlines() if not l.strip().startswith("--"))
+        for stmt in [x.strip() for x in sql.split(";") if x.strip()]:
+            try:
+                db.con.execute(stmt)
+            except sqlite3.OperationalError as e:
+                msg = str(e).lower()
+                if "duplicate column" in msg or "already exists" in msg:
+                    continue
+                raise
+    db.con.commit()
 
 
 def make_client():
     db = SqliteDB(":memory:")
-    db.init_schema(SCHEMA)
+    apply_migrations(db)
     appmod.app.dependency_overrides[appmod.get_db] = lambda: db
     return TestClient(appmod.app), db
 
@@ -100,8 +116,78 @@ def test_round_system_ranking():
     print("round_system: 1 Gruppe,", len(rk["groups"][0]["rows"]), "Spieler,", n, "Spiele")
 
 
+def test_super_melee_blocks():
+    """Super-Mêlée mit Sperrgruppen: Gruppenmitglieder werden nie Partner, niemand zweimal derselbe Partner."""
+    c, _ = make_client()
+    _, pids = seed_clubs_players(c, 2, 12)
+    comp = c.post("/api/competitions", json={"name": "SM", "mode": "super_melee", "round_count": 6}).json()
+    cid = comp["id"]
+    blocks = {str(pids[0]): 1, str(pids[1]): 1, str(pids[2]): 1,      # Gruppe 1: 3 Spieler
+              str(pids[3]): 2, str(pids[4]): 2,                        # Gruppe 2: 2 Spieler
+              str(pids[5]): 3}                                         # Gruppe 3: nur 1 Spieler -> wirkungslos
+    chk = c.post(f"/api/competitions/{cid}/melee/check", json={"player_ids": pids, "blocks": blocks}).json()
+    assert chk["ok"] and chk["found"] == 6, chk
+    r = c.put(f"/api/competitions/{cid}/entries", json={"player_ids": pids, "seeded_ids": [], "blocks": blocks})
+    assert r.status_code == 200, r.text
+    forbidden = {frozenset((pids[0], pids[1])), frozenset((pids[0], pids[2])), frozenset((pids[1], pids[2])),
+                 frozenset((pids[3], pids[4]))}
+    seen = set()
+    for rnd in range(1, 7):
+        d = c.post(f"/api/competitions/{cid}/melee/draw?seed=3")
+        assert d.status_code == 200, d.text
+        st = c.get(f"/api/competitions/{cid}/melee").json()
+        teams = []
+        for g in st["rounds"][-1]["games"]:
+            teams += [frozenset(g["home"]), frozenset(g["away"])]
+        if st["rounds"][-1]["bye"]:
+            teams.append(frozenset(st["rounds"][-1]["bye"]["players"]))
+        assert sorted(p for t in teams for p in t) == sorted(pids)       # jeder spielt genau einmal pro Runde
+        for t in teams:
+            assert t not in forbidden, f"Gesperrtes Paar in Runde {rnd}"
+            assert t not in seen, f"Partner-Wiederholung in Runde {rnd}"
+            seen.add(t)
+        for g in st["rounds"][-1]["games"]:
+            c.post(f"/api/matches/{g['id']}/result", json={"sets": [[11, 5], [11, 7], [11, 9]]})
+    assert len(seen) == 6 * 6
+    print("super_melee mit Sperren: 6 Runden, 36 Teams, keine gesperrten Paare, keine Wiederholung")
+
+
+def test_super_melee_blocks_too_many_rounds():
+    """Mehr Runden als mit den Sperren möglich: Auslosung wird mit klarer Meldung abgelehnt, nichts wird ausgelost."""
+    c, _ = make_client()
+    _, pids = seed_clubs_players(c, 2, 8)
+    comp = c.post("/api/competitions", json={"name": "SM2", "mode": "super_melee", "round_count": 7}).json()
+    cid = comp["id"]
+    blocks = {str(pids[0]): 1, str(pids[1]): 1}
+    chk = c.post(f"/api/competitions/{cid}/melee/check", json={"player_ids": pids, "blocks": blocks}).json()
+    assert not chk["ok"] and chk["bound"] == 6 and chk["found"] <= 6, chk
+    c.put(f"/api/competitions/{cid}/entries", json={"player_ids": pids, "seeded_ids": [], "blocks": blocks})
+    d = c.post(f"/api/competitions/{cid}/melee/draw")
+    assert d.status_code == 400 and "Sperr" in d.json()["detail"], d.text
+    assert c.get(f"/api/competitions/{cid}/melee").json()["rounds"] == []
+    # Gruppe zu groß (5 von 8) -> keine Runde möglich
+    big = {str(p): 1 for p in pids[:5]}
+    chk = c.post(f"/api/competitions/{cid}/melee/check", json={"player_ids": pids, "blocks": big}).json()
+    assert not chk["ok"] and chk["bound"] == 0
+
+
+def test_super_melee_without_blocks_unchanged():
+    """Ohne Sperren bleibt es beim Kreisverfahren (N-1 Runden möglich)."""
+    c, _ = make_client()
+    _, pids = seed_clubs_players(c, 2, 8)
+    comp = c.post("/api/competitions", json={"name": "SM3", "mode": "super_melee", "round_count": 7}).json()
+    cid = comp["id"]
+    chk = c.post(f"/api/competitions/{cid}/melee/check", json={"player_ids": pids, "blocks": {}}).json()
+    assert chk["ok"] and chk["found"] == 7
+    c.put(f"/api/competitions/{cid}/entries", json={"player_ids": pids, "seeded_ids": []})
+    assert c.post(f"/api/competitions/{cid}/melee/draw").status_code == 200
+
+
 if __name__ == "__main__":
     test_group_ko_full()
     test_ko_only_with_bye()
     test_round_system_ranking()
+    test_super_melee_blocks()
+    test_super_melee_blocks_too_many_rounds()
+    test_super_melee_without_blocks_unchanged()
     print("\nAlle Durchläufe OK.")
