@@ -193,13 +193,17 @@ async def load_matches(db, cid) -> list[dict]:
     return ms
 
 
+STATUS_LABELS = {"setup": "Einrichtung", "drawn": "ausgelost", "running": "läuft", "finished": "beendet"}
+
+
 def comp_dto(c: dict, entries=None):
     d = {"id": c["id"], "name": c["name"], "mode": c["mode"],
          "mode_label": (MODES.get(c["mode"]) or {}).get("label", c["mode"]), "kind": mode_kind(c["mode"]),
          "sets_to_win": c["sets_to_win"], "points_per_set": c["points_per_set"],
          "group_count": effective_group_count(c["mode"], c["group_count"]),
          "advance_per_group": c["advance_per_group"], "ko_sets_to_win": c["ko_sets_to_win"],
-         "status": c["status"], "score_mode": c["score_mode"],
+         "status": c["status"], "status_label": STATUS_LABELS.get(c["status"], c["status"]),
+         "score_mode": c["score_mode"],
          "competition_type": c["competition_type"], "pairing": c["pairing"],
          "round_count": c["round_count"], "handicap_enabled": bool(c["handicap_enabled"])}
     if entries is not None:
@@ -310,6 +314,12 @@ async def list_modes():
 @app.get("/api/competitions")
 async def list_comps(db=Depends(get_db)):
     rows = await db.query("SELECT * FROM competitions ORDER BY id DESC")
+    # Bestand nachziehen: nicht beendete Wettbewerbe prüfen (höchstens 4 je Aufruf; beendete werden gespeichert)
+    for r in [x for x in rows if x["status"] in ("drawn", "running")][:4]:
+        try:
+            await _refresh_status(db, r)
+        except Exception:
+            pass          # der Status ist nur eine Anzeige – ein Fehler darf die Liste nicht verhindern
     return [comp_dto(c) for c in rows]
 
 
@@ -777,6 +787,10 @@ async def post_result(mid: int, body: ResultIn, db=Depends(get_db)):
     o = outcome(c["score_mode"], walkover, sets, m["home_entry_id"], m["away_entry_id"], stw, c["points_per_set"])
     await db.execute("UPDATE matches SET walkover=?, status=? WHERE id=?",
                      (walkover, "done" if o["complete"] else "pending", mid))
+    try:
+        await _refresh_status(db, c)
+    except Exception:
+        pass              # der Status ist nur eine Anzeige – das Ergebnis ist bereits gespeichert
     return {"ok": True, "complete": o["complete"], "winner": o["winner"]}
 
 
@@ -893,6 +907,41 @@ async def double_bracket(cid: int, db=Depends(get_db)):
             "runner_up": st["runner_up"], "runner_up_name": names.get(st["runner_up"]),
             "third": st["third"], "third_name": names.get(st["third"]),
             "matches": out}
+
+
+# ---- Wettbewerbs-Status: „beendet“ automatisch erkennen -----------------------
+async def _compute_finished(db, c) -> bool:
+    cid, kind = c["id"], mode_kind(c["mode"])
+    if kind in ("super_melee", "swiss"):
+        st = await (melee_state(cid, db) if kind == "super_melee" else swiss_state(cid, db))
+        return (bool(st["rounds"]) and st["played"] >= c["round_count"]
+                and all(g["complete"] for g in st["rounds"][-1]["games"]))
+    if kind in ("ko", "group_ko"):
+        return (await bracket(cid, db)).get("champion") is not None
+    if kind == "double_ko":
+        return (await double_bracket(cid, db)).get("champion") is not None
+    if kind == "full_ko":
+        br = await full_bracket(cid, db)
+        ms = br.get("matches", [])
+        return bool(br.get("ready")) and bool(ms) and all(m["bye"] or m["winner"] for m in ms)
+    if kind in ("group", "round_system"):
+        games = [m for m in await load_matches(db, cid) if m["phase"] == "group"]
+        return bool(games) and all(m["status"] == "done" for m in games)
+    return False
+
+
+async def _refresh_status(db, c) -> str:
+    """Setzt den Status auf „finished“, sobald alles gespielt ist, und bei einer nachträglichen
+    Änderung zurück auf „running“. „setup“ bleibt unberührt."""
+    if c["status"] == "setup":
+        return c["status"]
+    fin = await _compute_finished(db, c)
+    new = "finished" if fin else ("running" if c["status"] == "finished" else c["status"])
+    if new != c["status"]:
+        await db.execute("UPDATE competitions SET status=? WHERE id=?", (new, c["id"]))
+        c["status"] = new
+        _LIVE_CACHE["data"] = None      # Leseansicht sofort neu aufbauen
+    return new
 
 
 # ---- Super-Mêlée --------------------------------------------------------------
@@ -1371,7 +1420,7 @@ async def live_view(request: Request, key: str = "", db=Depends(get_db)):
             raise HTTPException(403, "Ungültiger Schlüssel.")
         if _LIVE_CACHE["data"] is not None and time.time() - _LIVE_CACHE["t"] < LIVE_TTL:
             return _LIVE_CACHE["data"]
-    rows = await db.query("SELECT id FROM competitions WHERE status != 'setup' ORDER BY id DESC LIMIT ?",
+    rows = await db.query("SELECT id FROM competitions WHERE status NOT IN ('setup', 'finished') ORDER BY id DESC LIMIT ?",
                           (LIVE_MAX_COMPS,))
     comps = []
     for r in rows:

@@ -225,6 +225,72 @@ def test_live_view_open_games_and_key():
     print("live: Schlüssel geprüft, 5 offene Spiele, Tabelle vorhanden")
 
 
+def _status(c, cid):
+    return next(x for x in c.get("/api/competitions").json() if x["id"] == cid)
+
+
+def test_status_finished_group_and_ko():
+    """Status wird automatisch „beendet“ (deutsch angezeigt) und bei nachträglicher Änderung wieder „läuft“."""
+    c, db = make_client()
+    _, pids = seed_clubs_players(c, 2, 4)
+    comp = c.post("/api/competitions", json={"name": "RS", "mode": "round_system"}).json()
+    cid = comp["id"]
+    assert _status(c, cid)["status_label"] == "Einrichtung"
+    c.put(f"/api/competitions/{cid}/entries", json={"player_ids": pids, "seeded_ids": []})
+    c.post(f"/api/competitions/{cid}/draw?seed=2")
+    assert _status(c, cid)["status_label"] == "ausgelost"
+    ms = c.get(f"/api/competitions/{cid}/matches").json()
+    for m in ms[:-1]:
+        c.post(f"/api/matches/{m['id']}/result", json={"sets": [[11, 5], [11, 7], [11, 9]]})
+    assert _status(c, cid)["status"] != "finished"
+    c.post(f"/api/matches/{ms[-1]['id']}/result", json={"sets": [[11, 5], [11, 7], [11, 9]]})
+    st = _status(c, cid)
+    assert st["status"] == "finished" and st["status_label"] == "beendet"
+    assert c.get("/api/live").json()["wettbewerbe"] == []                       # beendet -> nicht mehr in der Leseansicht
+    c.post(f"/api/matches/{ms[0]['id']}/result", json={"sets": []})            # Ergebnis nachträglich entfernt
+    assert _status(c, cid)["status"] == "running"
+    assert len(c.get("/api/live").json()["wettbewerbe"]) == 1
+
+    # Bestand: ein fertig gespielter Wettbewerb, der noch auf „running“ steht, wird beim Laden der Liste nachgezogen
+    c.post(f"/api/matches/{ms[0]['id']}/result", json={"sets": [[11, 5], [11, 7], [11, 9]]})
+    asyncio_run(db.execute("UPDATE competitions SET status='running' WHERE id=?", (cid,)))
+    assert _status(c, cid)["status"] == "finished"
+
+    # KO: fertig, sobald der Sieger feststeht
+    ko = c.post("/api/competitions", json={"name": "KO", "mode": "ko"}).json()["id"]
+    c.put(f"/api/competitions/{ko}/entries", json={"player_ids": pids, "seeded_ids": []})
+    c.post(f"/api/competitions/{ko}/draw?seed=1")
+    for _ in range(3):
+        assert _status(c, ko)["status"] != "finished" or _ == 2
+        for m in c.get(f"/api/competitions/{ko}/bracket").json()["matches"]:
+            if m["home"] and m["away"] and not m["winner"] and not m["bye"]:
+                c.post(f"/api/matches/{m['id']}/result", json={"sets": [[11, 4], [11, 5], [11, 6]]})
+    assert _status(c, ko)["status"] == "finished"
+
+
+def asyncio_run(coro):
+    import asyncio
+    return asyncio.run(coro)
+
+
+def test_status_finished_super_melee():
+    """Super-Mêlée: erst nach der letzten geplanten Runde mit allen Ergebnissen „beendet“."""
+    c, _ = make_client()
+    _, pids = seed_clubs_players(c, 2, 8)
+    cid = c.post("/api/competitions", json={"name": "SM", "mode": "super_melee", "round_count": 2}).json()["id"]
+    c.put(f"/api/competitions/{cid}/entries", json={"player_ids": pids, "seeded_ids": []})
+    for rnd in (1, 2):
+        c.post(f"/api/competitions/{cid}/melee/draw?seed=1")
+        st = c.get(f"/api/competitions/{cid}/melee").json()
+        games = st["rounds"][-1]["games"]
+        for g in games[:-1]:
+            c.post(f"/api/matches/{g['id']}/result", json={"sets": [[11, 5], [11, 7], [11, 9]]})
+        assert _status(c, cid)["status"] == "running"                  # letzte Partie der Runde noch offen
+        c.post(f"/api/matches/{games[-1]['id']}/result", json={"sets": [[11, 5], [11, 7], [11, 9]]})
+        assert _status(c, cid)["status"] == ("finished" if rnd == 2 else "running")
+    assert _status(c, cid)["status_label"] == "beendet"
+
+
 if __name__ == "__main__":
     test_group_ko_full()
     test_ko_only_with_bye()
@@ -233,4 +299,6 @@ if __name__ == "__main__":
     test_super_melee_blocks_too_many_rounds()
     test_super_melee_without_blocks_unchanged()
     test_live_view_open_games_and_key()
+    test_status_finished_group_and_ko()
+    test_status_finished_super_melee()
     print("\nAlle Durchläufe OK.")

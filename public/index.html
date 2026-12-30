@@ -411,7 +411,7 @@ function Comps({onOpen}){
       {items.length===0 && <div className="muted">Noch keine Wettbewerbe.</div>}
       {items.map(c=><div key={c.id} className="list-item" style={{cursor:"pointer"}} onClick={()=>onOpen(c.id)}>
         <b style={{flex:1}}>{c.name}</b><span className="pill">{c.mode_label}</span>
-        <span className="pill">{c.status}</span>
+        <span className="pill">{c.status_label||c.status}</span>
         <button className="btn ghost" title="Ergebnisse als Excel archivieren"
           onClick={e=>{e.stopPropagation(); archive(c);}}>Archiv</button>
         <button className="del" title="Wettbewerb löschen" onClick={e=>del(c,e)}>🗑</button>
@@ -662,7 +662,7 @@ function CompDetail({id,onBack}){
   return <>
     <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:12}}>
       <button className="btn ghost" onClick={onBack}>‹ Zurück</button>
-      <b style={{fontSize:17}}>{c.name}</b><span className="pill">{c.mode_label}</span><span className="pill">{c.status}</span>
+      <b style={{fontSize:17}}>{c.name}</b><span className="pill">{c.mode_label}</span><span className="pill">{c.status_label||c.status}</span>
     </div>
     {msg && <div className="flash">{msg}</div>}
     {c.kind==="full_ko" && c.status!=="setup"
