@@ -27,6 +27,12 @@
   label{display:block;font-size:12px;color:#64748b;margin-bottom:4px;font-weight:500}
   input,select{border:1px solid #cbd5e1;border-radius:8px;padding:7px 10px;font-size:14px;background:#fff;outline:none}
   input:focus,select:focus{border-color:var(--blue);box-shadow:0 0 0 3px #12385f22}
+  .seg{display:inline-flex;border:1.5px solid var(--blue);border-radius:9px;overflow:hidden}
+  .seg-btn{border:none;background:#fff;color:var(--blue);font-weight:600;font-size:14px;padding:8px 20px;cursor:pointer}
+  .seg-btn+.seg-btn{border-left:1.5px solid var(--blue)}
+  .seg-btn:hover{background:#eef2f7}
+  .seg-btn.on{background:var(--blue);color:#fff;cursor:default}
+  .seg-btn.on::before{content:"✓ ";font-weight:700}
   .btn{display:inline-flex;align-items:center;gap:6px;background:var(--ball);color:#fff;font-weight:600;font-size:14px;border:none;border-radius:9px;padding:8px 14px;cursor:pointer}
   .btn:hover{background:var(--ballDk)} .btn:disabled{background:#cbd5e1;cursor:not-allowed}
   .btn.ghost{background:#fff;color:#475569;border:1px solid var(--line);font-weight:500;font-size:13px;padding:6px 10px}
@@ -44,6 +50,8 @@
   .setbox{display:inline-flex;flex-direction:column;align-items:center;gap:2px}
   .setbox .setnum{font-size:10px;color:#94a3b8;font-weight:700;letter-spacing:.03em}
   .setbox .pair{display:inline-flex;align-items:center;gap:3px;background:#f1f5f9;border:1px solid #e2e8f0;border-radius:9px;padding:4px 6px}
+  .setbox.off{opacity:.35}
+  .score:disabled{background:#e2e8f0;border-color:#cbd5e1;cursor:not-allowed}
   .setbox .sep{color:#94a3b8;font-weight:700}
   .resultchip{display:inline-flex;align-items:center;gap:7px;border:1px solid #cbd5e1;background:#fff;border-radius:8px;
     padding:5px 11px;font-family:ui-monospace,monospace;font-size:14px;color:#0f172a;cursor:pointer;box-shadow:0 1px 2px rgba(0,0,0,.08)}
@@ -340,12 +348,14 @@ function Comps({onOpen}){
       </div>
       <label>Art</label>
       <div className="row" style={{marginBottom:10}}>
-        <select value={f.competition_type} onChange={e=>{const t=e.target.value;
-          setF(prev=>({...prev,competition_type:t,
-            mode: t==="double" ? (["ko","double_ko","full_ko","super_melee"].includes(prev.mode)?prev.mode:"ko")
-                               : (prev.mode==="super_melee"?"group_ko":prev.mode)}));}}>
-          <option value="single">Einzel</option><option value="double">Doppel</option>
-        </select>
+        <div className="seg" role="radiogroup" aria-label="Art des Wettbewerbs">
+          {[["single","Einzel"],["double","Doppel"]].map(([t,lbl])=>
+            <button type="button" key={t} role="radio" aria-checked={f.competition_type===t}
+              className={"seg-btn"+(f.competition_type===t?" on":"")}
+              onClick={()=>setF(prev=>({...prev,competition_type:t,
+                mode: t==="double" ? (["ko","double_ko","full_ko","super_melee"].includes(prev.mode)?prev.mode:"ko")
+                                   : (prev.mode==="super_melee"?"group_ko":prev.mode)}))}>{lbl}</button>)}
+        </div>
         {f.competition_type==="double" && ["ko","double_ko","full_ko"].includes(f.mode) &&
           <select value={f.pairing} onChange={e=>setF({...f,pairing:e.target.value})}>
             <option value="fixed">feste Paare melden</option><option value="draw">Partner auslosen</option>
@@ -906,9 +916,23 @@ function SetEntry({sets,maxSets,onSave,walkover,scoreMode,setsToWin,compact}){
   const [wo,setWo]=useState(walkover||null);
   const inputs = useRef([]);
 
+  // Index des Satzes, mit dem das Spiel entschieden ist (-1 = noch offen). Nur gültige Sätze zählen.
+  const decidedIdx=(rs)=>{
+    let hw=0,aw=0;
+    for(let i=0;i<rs.length;i++){
+      const s=rs[i];
+      if(s[0]===""&&s[1]==="") continue;
+      if(!validPointSet(s[0],s[1])) return -1;
+      const w=setWinner(s[0],s[1]); if(w==="h")hw++; else if(w==="a")aw++;
+      if(hw>=setsToWin||aw>=setsToWin) return i;
+    }
+    return -1;
+  };
   const upd=(i,side,v)=>{
     const r=rows.map(x=>[...x]);
     r[i][side]=v.replace(/[^0-9]/g,"").slice(0,2);
+    const d=decidedIdx(r);
+    if(d>=0) for(let k=d+1;k<r.length;k++) r[k]=["",""];   // nach der Entscheidung sind weitere Sätze leer
     setRows(r);
   };
 
@@ -956,9 +980,11 @@ function SetEntry({sets,maxSets,onSave,walkover,scoreMode,setsToWin,compact}){
     if(e.key!=="Enter") return;
     e.preventDefault();
     if(decided() || idx>=inputs.current.length-1){ save(); return; }
-    const nxt=inputs.current[idx+1]; if(nxt) nxt.focus();
+    const nxt=inputs.current[idx+1]; if(nxt && !nxt.disabled) nxt.focus(); else save();
   };
+  const dIdx = setsOnly ? -1 : decidedIdx(rows);
   const cell=(i,side,idx)=> <input className="score" inputMode="numeric" pattern="[0-9]*"
+      disabled={dIdx>=0 && i>dIdx} title={dIdx>=0 && i>dIdx ? "Spiel ist bereits entschieden" : undefined}
       ref={el=>inputs.current[idx]=el} value={rows[i][side]}
       onChange={e=>upd(i,side,e.target.value)} onKeyDown={e=>onKey(e,idx)}
       onFocus={e=>e.target.select()}/>;
@@ -980,7 +1006,7 @@ function SetEntry({sets,maxSets,onSave,walkover,scoreMode,setsToWin,compact}){
     </div>;
   }
   return <div className={rowCls}>
-    {rows.map((s,i)=><div className="setbox" key={i}>
+    {rows.map((s,i)=><div className={"setbox"+(dIdx>=0 && i>dIdx?" off":"")} key={i}>
       <span className="setnum">SATZ {i+1}</span>
       <span className="pair">{cell(i,0,i*2)}<span className="sep">:</span>{cell(i,1,i*2+1)}</span>
     </div>)}
